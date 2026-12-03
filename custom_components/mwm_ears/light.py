@@ -6,6 +6,7 @@ import logging
 from pathlib import Path
 
 from homeassistant.components.light import (
+    ATTR_BRIGHTNESS,
     ATTR_EFFECT,
     ATTR_HS_COLOR,
     ColorMode,
@@ -277,7 +278,9 @@ class MwmEarLight(LightEntity):
     independent. Any HS color picked in HA
     snaps to the nearest representable ear shade (7 simple colors plus the
     measured 29-shade palette). Palette shades apply to both ears at once --
-    a protocol limitation, noted in the entity attributes. When a foreign
+    a protocol limitation, noted in the entity attributes. Brightness is a
+    room-wide dimmer (`D0 3E`), so setting it on any of the three entities
+    dims both ears; see ears.FULL_LEVEL. When a foreign
     MWM command is overheard, the entity shows the suspension instead of
     pretending our last command still rules the room.
     """
@@ -353,9 +356,12 @@ class MwmEarLight(LightEntity):
 
     @property
     def brightness(self) -> int:
-        # MWM has no brightness concept; report full scale so assistants
-        # (Google Home) that divide brightness by 255 never see None.
-        return 255
+        """HA-scale brightness (0-255) of the pair's dimmer level.
+
+        The `D0 3E` level is room-wide, so all three side entities report
+        the same value (see ears.FULL_LEVEL).
+        """
+        return round(self._store.level * 255 / 0x7F)
 
     @property
     def effect(self) -> str | None:
@@ -401,6 +407,7 @@ class MwmEarLight(LightEntity):
                 else None
             ),
             "color_identity": self.color_identity,
+            "brightness_level": self._store.level,
             "palette_code": dict(self._store.palette_code),
             "suspended_by": self._store.suspended_by,
             "room_state": self._hub.snapshot(),
@@ -444,13 +451,12 @@ class MwmEarLight(LightEntity):
         )
         effect = kwargs.get(ATTR_EFFECT)
         hs_color = kwargs.get(ATTR_HS_COLOR)
+        brightness = kwargs.get(ATTR_BRIGHTNESS)
 
         if effect is not None:
             index = LIGHT_EFFECTS[effect]
             await self._store.apply_effect(index, effect)
-            return
-
-        if hs_color is not None:
+        elif hs_color is not None:
             kind, code = nearest_entry(color_hs_to_RGB(*hs_color))
             if kind == "simple":
                 if self._side == BOTH:
@@ -461,14 +467,20 @@ class MwmEarLight(LightEntity):
                 await self._store.apply_palette(code)
             else:
                 await self._store.apply_palette(code, side=self._side)
-            return
+        elif brightness is None or self.is_on:
+            # Bare turn-on: restore the remembered color instead of faking an
+            # on state that sends nothing IR.  A brightness-only call on an
+            # already-lit ear has nothing to restore (the level is sticky).
+            if self._side == BOTH:
+                await self._store.turn_on_both()
+            else:
+                await self._store.turn_on_side(self._side)
 
-        # Bare turn-on: restore the remembered color instead of faking an
-        # on state that sends nothing IR.
-        if self._side == BOTH:
-            await self._store.turn_on_both()
-        else:
-            await self._store.turn_on_side(self._side)
+        # Brightness last: the level is sticky, so it dims what is now on.
+        if brightness is not None:
+            await self._store.apply_brightness(
+                round(brightness * 0x7F / 255)
+            )
 
     async def async_turn_off(self, **kwargs) -> None:
         _LOGGER.debug(

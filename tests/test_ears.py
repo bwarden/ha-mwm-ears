@@ -1173,6 +1173,52 @@ class EnforceShowGuardTests(unittest.TestCase):
         self.assertTrue(h.calls)
 
 
+class BrightnessTests(unittest.TestCase):
+    """`D0 3E ll` is one room-wide dimmer (ears.FULL_LEVEL)."""
+
+    def test_uniform_pair_needs_only_the_dim_frame(self):
+        from ears_core import LEFT, RIGHT
+        h = Harness()
+        h.pair.codes = {LEFT: 0x66, RIGHT: 0x66}
+        run(h.pair.apply_brightness(0x19))
+        self.assertEqual(
+            h.calls,
+            [(mwm.build_dim([0x66], 0x19).hex().upper(), 0)]
+            * (ears.BURST_REPEATS + 1),
+        )
+        self.assertEqual(h.pair.level, 0x19)
+
+    def test_uniform_palette_pair_dims_the_shade(self):
+        from ears_core import LEFT, RIGHT
+        h = Harness()
+        h.pair.palette_code = {LEFT: 0x04, RIGHT: 0x04}
+        run(h.pair.apply_brightness(0x05))
+        self.assertEqual(
+            bytes.fromhex(h.calls[0][0]), mwm.build_dim([0x0E, 0x04], 0x05)
+        )
+
+    def test_split_pair_repaints_after_the_dim_frame(self):
+        from ears_core import LEFT, RIGHT
+        h = Harness()
+        h.pair.codes = {LEFT: 0x62, RIGHT: 0x66}
+        run(h.pair.apply_brightness(0x20))
+        frames = [bytes.fromhex(c[0]) for c in h.calls]
+        pass_frames = frames[: len(frames) // (ears.BURST_REPEATS + 1)]
+        self.assertEqual(pass_frames[0], mwm.build_dim([mwm.DEFAULT_COLOR_CODE], 0x20))
+        self.assertEqual(pass_frames[1:], h.pair._state_frames())
+
+    def test_level_out_of_range_rejected(self):
+        h = Harness()
+        with self.assertRaises(ValueError):
+            run(h.pair.apply_brightness(0x80))
+
+    def test_foreign_dim_frame_records_its_level(self):
+        h = Harness()
+        frame = mwm.build_dim([0x66], 0x30)
+        self.assertTrue(h.pair.adopt_decoded(frame))
+        self.assertEqual(h.pair.level, 0x30)
+
+
 class ReplayFrameTests(unittest.TestCase):
     def test_replay_frame_marks_sent_and_refreshes_activity(self):
         h = Harness()

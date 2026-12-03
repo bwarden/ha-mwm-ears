@@ -84,6 +84,15 @@ box, which the form suggests together; either half is optional:
     per-ear effect invocation. Effect picks invoke verified `48 XX`
     programs (bare, no `24` reset) seeded from the current colours.
     Bare toggles re-issue the remembered color, defaulting to white.
+  - Brightness is a room-wide dimmer, not a per-ear one: the `D0 3E`
+    level (an `48 0D` sequence held with `58 00`) is one level for the
+    whole pair, so the slider on any of the three entities dims both ears
+    (rig probes 2026-12-02 ruled out every per-ear form -- level clause
+    per color, the color opcode's ear bit, the `D0 BE` mirror). A dim
+    pass sends the level and then re-issues the pair's current colours, so
+    palette shades and split pairs land on it too; the level is sticky,
+    so later color picks and effects run at it until changed. Running a
+    dim pass restarts the held colour program, which ends any effect.
   - By default the lights follow the room (passive): an overheard FOREIGN
     command (wand or other transmitter) is adopted into the displayed
     state and pauses our repeats until your next action; idle beacons keep

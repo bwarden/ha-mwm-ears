@@ -25,6 +25,7 @@ if __package__:  # normal HA component context
         EFFECT_COMPANION,
         EarStateTracker,
         build_frame,
+        build_dim,
         build_pulse,
         build_strobe,
         build_fade,
@@ -48,6 +49,7 @@ else:  # standalone test harness: _bootstrap registers us as "mwm"
         EFFECT_COMPANION,
         EarStateTracker,
         build_frame,
+        build_dim,
         build_pulse,
         build_strobe,
         build_fade,
@@ -103,6 +105,15 @@ ENFORCE_INTERVAL_S = 10
 # re-assert that restarts the back-off (see enforce_reassert).
 ENFORCE_OFF_INTERVAL_S = 90
 
+# Brightness: `D0 3E ll` is a ROOM-WIDE dimmer, not a per-ear one.  Rig
+# probes 2026-12-02 (samples/paintbrush-dim-*.msh in python-mwm) found no
+# per-ear form at all -- one clause per ear, the color opcode's ear bit,
+# the `D0 BE` high-bit mirror and the D0 3B/3C/3D/3F siblings all failed,
+# and the last level wins pair-wide.  So HA's brightness is a property of
+# the pair: all three entities show the same level and setting it on any
+# of them dims both ears.
+FULL_LEVEL = 0x7F
+
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -148,6 +159,10 @@ class EarPairState:
         self.last_simple: dict[str, int | None] = {LEFT: None, RIGHT: None}
         self.running_effect: str | None = None
         self.suspended_by: str | None = None
+        # Pair-wide brightness level (0x00 .. 0x7F); the ears share one
+        # `D0 3E` level, see FULL_LEVEL.  Sticky on the hardware, so plain
+        # color frames afterwards render at it.
+        self.level: int = FULL_LEVEL
         self.listeners: list = []
         self._recent_sent: list[tuple[str, float]] = []
         # Last time we transmitted a state-changing command.  Beacons heard
@@ -579,6 +594,11 @@ class EarPairState:
         content = bytes(frame)[1:-1]
         desc = describe_frame(frame)
         changed = True
+        # `D0 3E ll` is room-wide (FULL_LEVEL) and rides inside effect
+        # phrases, so record it whatever the frame's kind turns out to be.
+        level = frame_level(content)
+        if level is not None:
+            self.level = level
 
         if desc.get("kind") == "wand-command":
             # Wand/paintbrush phrases carry structured fields: either an
@@ -657,7 +677,8 @@ class EarPairState:
             self.running_effect = None
             self.desired_on = {LEFT: False, RIGHT: False}
         else:
-            changed = False
+            # Unknown shape: the only thing we may have learned is its level.
+            changed = level is not None
         if changed:
             # Record the adopted frames as the hold (see the wand-command
             # branch above): enforcement re-asserts whatever most recently
@@ -767,6 +788,28 @@ class EarPairState:
         self.desired_on = {LEFT: False, RIGHT: False}
         self._hold_frames = [build_off(), build_frame([0x60])]
         await self._send_group(self._hold_frames, BURST_REPEATS)
+
+    async def apply_brightness(self, level: int) -> None:
+        """Dim the pair to `level` (0x00 off .. 0x7F full).
+
+        The `D0 3E ll` level is room-wide and sticky (see FULL_LEVEL), so a
+        uniform pair needs nothing but the dim frame itself.  A palette
+        shade or a split pair cannot ride the dim frame's both-ear color
+        slot, so the current state is re-sent after it -- and renders at
+        the new level thanks to the stickiness.
+        """
+        if not 0 <= level <= FULL_LEVEL:
+            raise ValueError("level must be 0x00-0x7F")
+        self.level = level
+        left = self._ear_color(LEFT)
+        if left == self._ear_color(RIGHT) and left[1] != EAR_OFF_CODE:
+            color = [left[1]] if left[0] == "simple" else [0x0E, left[1]]
+            frames = [build_dim(color, level)]
+        else:
+            frames = [build_dim([DEFAULT_COLOR_CODE], level)]
+            frames += self._state_frames()
+        self._hold_frames = frames
+        await self._send_group(frames, BURST_REPEATS)
 
     async def apply_incantation(
         self,
@@ -946,6 +989,20 @@ class EarPairState:
         else:
             await self.apply_palette(code, side=side)
 
+
+
+def frame_level(content: bytes) -> int | None:
+    """Brightness level carried by a `D0 3E ll` clause, or None.
+
+    ``content`` is a frame body without header/CRC.  The level is the one
+    room-wide dimmer the protocol has (see FULL_LEVEL); a phrase can carry
+    several clauses, of which the last wins on the hardware.
+    """
+    level = None
+    for i in range(len(content) - 2):
+        if content[i] == 0xD0 and content[i + 1] == 0x3E:
+            level = content[i + 2]
+    return level
 
 
 def extract_timing_candidates(payload) -> list[list[int]]:
