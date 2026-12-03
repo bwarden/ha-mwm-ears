@@ -4,6 +4,36 @@ All notable changes to the mwm_ears Home Assistant integration.
 Releases are tagged `v<version>`; version numbers live in
 `manifest.json` and `const.py` in lockstep.
 
+## [0.9.0] - 2026-12-02
+
+### Added
+
+- **Brightness control.** The lights expose a real brightness: HA's slider
+  sets the MWM `D0 3E` level (0x00 off .. 0x7F full) through the
+  rig-verified `24 58 00 48 0D D0 3E ll` form, built by `mwm.build_dim`.
+  The level is ROOM-WIDE -- the protocol has no per-ear brightness (probed
+  exhaustively against real ears on 2026-12-02) -- so all three entities
+  report the same value and dimming on any of them dims both ears.
+  The raw byte is exposed as the `brightness_level` attribute. A dim pass
+  on a palette shade or a split pair re-issues the pair's colours after the
+  level frame; the level is sticky, so later colour and effect picks run at
+  it. Dimming restarts the held colour program, which ends a running effect.
+- A foreign `D0 3E` level overheard from a wand is adopted, so the entities
+  track a wand dim instead of claiming full brightness.
+
+### Changed
+
+- Vendored protocol library pinned to **python-mwm v0.5.0** (was v0.4.0).
+
+### Fixed
+
+- Wand/paintbrush phrases (`96 19 ...`) decode again. The vendored library
+  indexed the frame body as if its leading `96` marker were stripped, so
+  an overheard wand push decoded as unknown opcodes
+  (`describe_frame(...) -> "unknown 0x96; unknown 0x19; ..."`) and its
+  colors were not adopted. Adoption now mirrors wand colors/effects as
+  before, and `58 00` / `D0 3E ll` decode as a held brightness level.
+
 ## [0.8.12] - 2026-11-05
 
 ### Fixed
