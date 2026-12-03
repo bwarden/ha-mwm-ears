@@ -22,7 +22,7 @@ Sources of truth (all in this repo):
                                       and end-bit-recovery logic.
 """
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 from .palette import (
     EAR_STATE_OFF,
@@ -43,6 +43,7 @@ from .protocol import (
     LEFT_ONLY_BASE,
     build_55aa,
     build_clock_write,
+    build_dim,
     build_frame,
     build_group_color,
     build_group_palette,
@@ -96,6 +97,7 @@ __all__ = [
     "LEFT_ONLY_BASE",
     "build_55aa",
     "build_clock_write",
+    "build_dim",
     "build_frame",
     "build_group_color",
     "build_group_palette",
