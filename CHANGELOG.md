@@ -4,6 +4,26 @@ All notable changes to the mwm_ears Home Assistant integration.
 Releases are tagged `v<version>`; version numbers live in
 `manifest.json` and `const.py` in lockstep.
 
+## [0.9.1] - 2026-12-03
+
+### Fixed
+
+- **One command per change.** A colour pick made together with a
+  brightness change (and a brightness-only change) now goes out as ONE
+  fused frame -- `24 58 00 48 0D D0 3E ll <right> <left>` -- carrying the
+  whole pair state: both ears' colours, palette shades, and the level.
+  Previously the level frame was followed by a repaint at full scale,
+  which flashed the ears white between the two. Turning the level back up
+  to 100% is explicit too, instead of relying on the sticky dimmer.
+- A brightness-only change on a pair showing a palette shade no longer
+  repaints it in the last simple colour: the dim frame re-states the
+  pair's actual colours, so the shade survives a slider move.
+
+### Changed
+
+- Vendored protocol library pinned to **python-mwm v0.6.0** (was v0.5.0);
+  `mwm.build_dim(..., left=...)` builds the fused pair frame.
+
 ## [0.9.0] - 2026-12-02
 
 ### Added
