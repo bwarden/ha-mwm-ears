@@ -426,14 +426,19 @@ class EarPairState:
         self.last_simple[side] = value
         self.desired_on[side] = True
 
-    def _state_frames(self) -> list[bytes]:
-        """Frames expressing the current pair state (see `_color_frames_for`)."""
-        return self._color_frames_for()
+    def _state_frames(self, level: int | None = None) -> list[bytes]:
+        """Frames expressing the current pair state (see `_color_frames_for`).
+
+        `level` adds the `D0 3E` dimmer clause to the same frame; omit it
+        for a plain color phrase (the hardware level is sticky).
+        """
+        return self._color_frames_for(level=level)
 
     def _color_frames_for(
         self,
         left: tuple[str, int] | None = None,
         right: tuple[str, int] | None = None,
+        level: int | None = None,
     ) -> list[bytes]:
         """Verified-form color frames for an explicit pair, or the current
         ear state when a side is omitted.
@@ -456,22 +461,44 @@ class EarPairState:
         one burst.  This is what lets a right-ear color pick leave the left
         ear untouched in a single transmission (no right-only form exists;
         a left-ear pick uses its verified left-only form directly).
+
+        A `level` fuses the `D0 3E` dimmer into the SAME frame
+        (``24 58 00 48 0D D0 3E ll <right> <left>``), so a colour pick made
+        while dimming goes out as one explicit whole-pair state -- never a
+        dim followed by a repaint.
         """
         left = left or self._ear_color(LEFT)
         right = right or self._ear_color(RIGHT)
+        right_clause, left_clause = self._pair_clauses(left, right)
+        if level is not None:
+            return [build_dim(right_clause, level, left=left_clause)]
+        if left_clause is not None:
+            right_clause = right_clause + left_clause
+        return [build_frame(right_clause)]
+
+    @staticmethod
+    def _pair_clauses(
+        left: tuple[str, int], right: tuple[str, int]
+    ) -> tuple[list[int], list[int] | None]:
+        """Opcode groups for an explicit pair: (both/right part, left part).
+
+        Equal pairs are one both-ears opcode and no left part; otherwise the
+        first group addresses both ears (which is the right ear, since no
+        right-only form exists) and the second overwrites the left.
+        """
         if left == right:
             if left[0] == "palette":
-                return [build_frame([0x0E, left[1]])]
-            return [build_frame([left[1]])]
+                return [0x0E, left[1]], None
+            return [left[1]], None
         lk, lv = left
         rk, rv = right
-        if lk == "simple" and rk == "simple":
-            return [build_frame([rv, LEFT_ONLY_BASE + lv - EAR_OFF_CODE])]
-        if lk == "simple" and rk == "palette":
-            return [build_frame([0x0E, rv, LEFT_ONLY_BASE + lv - EAR_OFF_CODE])]
-        if lk == "palette" and rk == "simple":
-            return [build_frame([rv, 0x0E, lv | 0x80])]
-        return [build_frame([0x0E, rv, 0x0E, lv | 0x80])]
+        right_clause = [rv] if rk == "simple" else [0x0E, rv]
+        left_clause = (
+            [LEFT_ONLY_BASE + lv - EAR_OFF_CODE]
+            if lk == "simple"
+            else [0x0E, lv | 0x80]
+        )
+        return right_clause, left_clause
 
     async def _send_group(
         self, frames: list[bytes], repeat_count: int
@@ -495,14 +522,21 @@ class EarPairState:
                 except Exception:  # noqa: BLE001 - keep the group going
                     _LOGGER.exception("transmit failed (pass %d)", attempt)
 
-    async def _send_state(self, repeat_count: int) -> None:
+    async def _send_state(
+        self, repeat_count: int, level: int | None = None
+    ) -> None:
         """Send the composed current pair state.
 
         Also records the exact frames as the hold set, so enforcement can
         re-assert *what was actually asked for* rather than re-deriving
         from `codes` (which cannot express palette shades or effects).
+
+        `level` packs the `D0 3E` dimmer into the same frame and records it
+        as the pair's level (see `_color_frames_for`).
         """
-        self._hold_frames = self._state_frames()
+        if level is not None:
+            self.level = level
+        self._hold_frames = self._state_frames(level)
         await self._send_group(self._hold_frames, repeat_count)
 
     async def _send_held_state(self) -> None:
@@ -533,7 +567,9 @@ class EarPairState:
         """
         await self._send(frame, 0)
 
-    async def apply_simple(self, side: str, code: int) -> None:
+    async def apply_simple(
+        self, side: str, code: int, level: int | None = None
+    ) -> None:
         """Set one ear's simple color (0x60 off .. 0x67 white).
 
         Canonical TSV frames only (rig session 2026-08-23 landed them
@@ -541,6 +577,10 @@ class EarPairState:
         control blacks the ears for seconds -- undesirable here). When
         ONLY the left slot changes we send the single left-only form:
         no intermediate flash, the right ear never hears a thing.
+
+        `level` packs the dimmer into the same frame, so a colour pick and
+        a brightness change are ONE command (the left-only shortcut cannot
+        carry it and is skipped).
         """
         old_right = self.codes[RIGHT]
         self.palette_code[side] = None
@@ -552,6 +592,7 @@ class EarPairState:
         self.resume()
         if (
             side == LEFT
+            and level is None
             and old_right == self.codes[RIGHT]
             and old_right != code  # equal pairs use the canonical form
             and EAR_OFF_CODE <= code <= 0x67
@@ -560,10 +601,15 @@ class EarPairState:
             self._hold_frames = frames
             await self._send_group(frames, BURST_REPEATS)
             return
-        await self._send_state(BURST_REPEATS)
+        await self._send_state(BURST_REPEATS, level)
 
-    async def apply_simple_both(self, code: int) -> None:
-        """Canonical both-ears form (`90 6X`) -- the protocol's home turf."""
+    async def apply_simple_both(
+        self, code: int, level: int | None = None
+    ) -> None:
+        """Canonical both-ears form (`90 6X`) -- the protocol's home turf.
+
+        `level` fuses the dimmer into that same frame (see `_send_state`).
+        """
         self.palette_code = {LEFT: None, RIGHT: None}
         self.running_effect = None
         self.codes = {LEFT: code, RIGHT: code}
@@ -573,7 +619,7 @@ class EarPairState:
             # Both sides genuinely received this shade.
             self.last_simple = {LEFT: code, RIGHT: code}
         self.resume()
-        await self._send_state(BURST_REPEATS)
+        await self._send_state(BURST_REPEATS, level)
 
     async def turn_on_both(self) -> int:
         """Bare both-ears turn-on: restore the pair's remembered color."""
@@ -687,7 +733,9 @@ class EarPairState:
             self._notify()
         return changed
 
-    async def apply_palette(self, index: int, side: str | None = None) -> None:
+    async def apply_palette(
+        self, index: int, side: str | None = None, level: int | None = None
+    ) -> None:
         """Apply a palette shade using the TSV short forms only.
 
         LEFT-only: `91 0E pp|80` (samples/mwm-gwts-colors.tsv). With no
@@ -696,6 +744,9 @@ class EarPairState:
         fused form is what lets a RIGHT palette pick leave the left ear
         untouched in one burst -- no [both -> restore] two-frame flash, and
         no degrading to a both-ears frame that clobbers a simple left ear.
+
+        `level` fuses the dimmer into the frame; the left-only shortcut
+        cannot carry it and is skipped.
         """
         target = side or "both"
 
@@ -704,9 +755,12 @@ class EarPairState:
             self.running_effect = None
             self.desired_on[LEFT] = True
             self.resume()
-            frames = [build_frame([0x0E, index | 0x80])]
-            self._hold_frames = frames
-            await self._send_group(frames, BURST_REPEATS)
+            if level is None:
+                frames = [build_frame([0x0E, index | 0x80])]
+                self._hold_frames = frames
+                await self._send_group(frames, BURST_REPEATS)
+                return
+            await self._send_state(BURST_REPEATS, level)
             return
 
         if target == BOTH:
@@ -718,7 +772,7 @@ class EarPairState:
             self.desired_on[RIGHT] = True
         self.running_effect = None
         self.resume()
-        await self._send_state(BURST_REPEATS)
+        await self._send_state(BURST_REPEATS, level)
 
     async def apply_effect(
         self,
@@ -792,24 +846,15 @@ class EarPairState:
     async def apply_brightness(self, level: int) -> None:
         """Dim the pair to `level` (0x00 off .. 0x7F full).
 
-        The `D0 3E ll` level is room-wide and sticky (see FULL_LEVEL), so a
-        uniform pair needs nothing but the dim frame itself.  A palette
-        shade or a split pair cannot ride the dim frame's both-ear color
-        slot, so the current state is re-sent after it -- and renders at
-        the new level thanks to the stickiness.
+        The `D0 3E ll` level is room-wide and sticky (see FULL_LEVEL), and it
+        rides the pair's own colour clause in ONE frame
+        (``24 58 00 48 0D D0 3E ll 6R 6L``), so a dim never repaints the ears
+        at full scale first -- no white flash, and a split pair keeps its
+        colours.  Contrast `build_dim` in mwm/protocol.py.
         """
         if not 0 <= level <= FULL_LEVEL:
             raise ValueError("level must be 0x00-0x7F")
-        self.level = level
-        left = self._ear_color(LEFT)
-        if left == self._ear_color(RIGHT) and left[1] != EAR_OFF_CODE:
-            color = [left[1]] if left[0] == "simple" else [0x0E, left[1]]
-            frames = [build_dim(color, level)]
-        else:
-            frames = [build_dim([DEFAULT_COLOR_CODE], level)]
-            frames += self._state_frames()
-        self._hold_frames = frames
-        await self._send_group(frames, BURST_REPEATS)
+        await self._send_state(BURST_REPEATS, level)
 
     async def apply_incantation(
         self,

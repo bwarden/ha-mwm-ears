@@ -1196,21 +1196,95 @@ class BrightnessTests(unittest.TestCase):
         self.assertEqual(
             bytes.fromhex(h.calls[0][0]), mwm.build_dim([0x0E, 0x04], 0x05)
         )
+        self.assertEqual(len(h.calls), ears.BURST_REPEATS + 1)
 
-    def test_split_pair_repaints_after_the_dim_frame(self):
+    def test_split_pair_dims_and_recolours_in_one_frame(self):
         from ears_core import LEFT, RIGHT
         h = Harness()
         h.pair.codes = {LEFT: 0x62, RIGHT: 0x66}
         run(h.pair.apply_brightness(0x20))
-        frames = [bytes.fromhex(c[0]) for c in h.calls]
-        pass_frames = frames[: len(frames) // (ears.BURST_REPEATS + 1)]
-        self.assertEqual(pass_frames[0], mwm.build_dim([mwm.DEFAULT_COLOR_CODE], 0x20))
-        self.assertEqual(pass_frames[1:], h.pair._state_frames())
+        self.assertEqual(
+            bytes.fromhex(h.calls[0][0]),
+            mwm.build_dim([0x66], 0x20, left=[0x6A]),
+        )
+        self.assertEqual(len(h.calls), ears.BURST_REPEATS + 1)
+
+    def test_split_palette_pair_dims_in_one_frame(self):
+        from ears_core import LEFT, RIGHT
+        h = Harness()
+        h.pair.palette_code = {LEFT: 0x09, RIGHT: 0x04}
+        run(h.pair.apply_brightness(0x19))
+        self.assertEqual(
+            bytes.fromhex(h.calls[0][0]),
+            mwm.build_dim([0x0E, 0x04], 0x19, left=[0x0E, 0x89]),
+        )
 
     def test_level_out_of_range_rejected(self):
         h = Harness()
         with self.assertRaises(ValueError):
             run(h.pair.apply_brightness(0x80))
+
+    def test_colour_pick_with_level_is_one_fused_frame(self):
+        h = Harness()
+        run(h.pair.apply_simple_both(0x65, 0x20))
+        self.assertEqual(
+            h.calls,
+            [(mwm.build_dim([0x65], 0x20).hex().upper(), 0)]
+            * (ears.BURST_REPEATS + 1),
+        )
+        self.assertEqual(h.pair.level, 0x20)
+
+    def test_back_to_full_level_is_explicit_not_sticky(self):
+        # Dimmed earlier, then a 100% pick: the full level must ride the
+        # frame, since a plain color phrase would keep the hardware dim.
+        h = Harness()
+        run(h.pair.apply_brightness(0x10))
+        h.calls.clear()
+        run(h.pair.apply_simple_both(0x66, ears.FULL_LEVEL))
+        self.assertEqual(
+            bytes.fromhex(h.calls[0][0]),
+            mwm.build_dim([0x66], ears.FULL_LEVEL),
+        )
+
+    def test_left_pick_with_level_fuses_the_whole_pair(self):
+        from ears_core import LEFT, RIGHT
+        h = Harness()
+        h.pair.codes = {LEFT: 0x64, RIGHT: 0x64}
+        h.calls.clear()
+        run(h.pair.apply_simple(LEFT, 0x65, 0x30))
+        self.assertEqual(
+            bytes.fromhex(h.calls[0][0]),
+            mwm.build_dim([0x64], 0x30, left=[0x6D]),
+        )
+        self.assertEqual(len(h.calls), ears.BURST_REPEATS + 1)
+
+    def test_palette_pick_with_level_is_one_fused_frame(self):
+        h = Harness()
+        run(h.pair.apply_palette(0x04, level=0x10))
+        self.assertEqual(
+            bytes.fromhex(h.calls[0][0]), mwm.build_dim([0x0E, 0x04], 0x10)
+        )
+        self.assertEqual(len(h.calls), ears.BURST_REPEATS + 1)
+
+    def test_effect_seed_frame_stays_plain(self):
+        # A reset-led dim frame can stomp a running program, and effects are
+        # multi-frame anyway, so effect seeding must NOT pick up the level.
+        h = Harness()
+        h.pair.level = 0x20
+        run(h.pair.apply_effect(0x84, "Strobe flash"))
+        for hexa, _rc in h.calls[1:]:
+            self.assertNotIn("D03E", hexa)
+
+    def test_plain_colour_change_after_dim_stays_plain(self):
+        # Stickiness is the hardware's job: a plain state frame renders at
+        # the held level, so ordinary color sends stay in verified forms.
+        h = Harness()
+        run(h.pair.apply_brightness(0x10))
+        h.calls.clear()
+        run(h.pair.apply_simple_both(0x66))
+        self.assertEqual(
+            bytes.fromhex(h.calls[0][0]), build_frame([0x66])
+        )
 
     def test_foreign_dim_frame_records_its_level(self):
         h = Harness()

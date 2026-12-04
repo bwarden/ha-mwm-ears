@@ -452,35 +452,44 @@ class MwmEarLight(LightEntity):
         effect = kwargs.get(ATTR_EFFECT)
         hs_color = kwargs.get(ATTR_HS_COLOR)
         brightness = kwargs.get(ATTR_BRIGHTNESS)
+        level = None if brightness is None else round(brightness * 0x7F / 255)
 
         if effect is not None:
             index = LIGHT_EFFECTS[effect]
             await self._store.apply_effect(index, effect)
-        elif hs_color is not None:
+            if level is not None:
+                # Effect phrases are already multi-frame, and a reset-led
+                # dim frame can stomp one, so the level follows separately.
+                await self._store.apply_brightness(level)
+            return
+
+        # Every other path packs the level into its ONE state frame, so a
+        # colour pick and a brightness change never go out as [dim, repaint].
+        if hs_color is not None:
             kind, code = nearest_entry(color_hs_to_RGB(*hs_color))
             if kind == "simple":
                 if self._side == BOTH:
-                    await self._store.apply_simple_both(code)
+                    await self._store.apply_simple_both(code, level)
                 else:
-                    await self._store.apply_simple(self._side, code)
+                    await self._store.apply_simple(self._side, code, level)
             elif self._side == BOTH:
-                await self._store.apply_palette(code)
+                await self._store.apply_palette(code, level=level)
             else:
-                await self._store.apply_palette(code, side=self._side)
-        elif brightness is None or self.is_on:
+                await self._store.apply_palette(
+                    code, side=self._side, level=level
+                )
+        elif brightness is None:
             # Bare turn-on: restore the remembered color instead of faking an
-            # on state that sends nothing IR.  A brightness-only call on an
-            # already-lit ear has nothing to restore (the level is sticky).
+            # on state that sends nothing IR.
             if self._side == BOTH:
                 await self._store.turn_on_both()
             else:
                 await self._store.turn_on_side(self._side)
-
-        # Brightness last: the level is sticky, so it dims what is now on.
-        if brightness is not None:
-            await self._store.apply_brightness(
-                round(brightness * 0x7F / 255)
-            )
+        else:
+            # Brightness-only: the dim frame already carries the pair's
+            # current colors (palette shades and splits included), so
+            # nothing is repainted or replaced.
+            await self._store.apply_brightness(level)
 
     async def async_turn_off(self, **kwargs) -> None:
         _LOGGER.debug(
